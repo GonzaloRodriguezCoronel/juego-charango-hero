@@ -1,4 +1,4 @@
-﻿using System.Collections;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -11,6 +11,9 @@ public class Session : MonoBehaviour
 	public Smoothing smoothing;
 	public NoteRenderer noteRenderer;
 	public bool playing = false;
+    // Distingue el fin real del audio de la pausa y del inicio de la carga.
+    private bool audioInicioCorrecto;
+    private bool victoriaNotificada;
 	public float speed; //meter per second
 	public GameObject[] prefabs;
 	public GameObject[] barPrefabs;
@@ -102,6 +105,11 @@ public class Session : MonoBehaviour
 			players[i].willRemoveBars = new List<BarInstance>();
 
 			RenderTexture output = players[i].Initialize(i,song,_playerInfos[i].difficulty, new Vector2(1024,1024),pool, poolIndex, song.data.info.resolution, speed);
+            // Tanto 1P como 2P: no pintar barras negras opacas alrededor
+            // del carril. Las zonas sin notas dejan ver el escenario 3D.
+            Camera camaraDeNotas = players[i].cam.GetComponent<Camera>();
+            camaraDeNotas.clearFlags = CameraClearFlags.SolidColor;
+            camaraDeNotas.backgroundColor = new Color(0f, 0f, 0f, 0f);
 			outputs.Add(output);
 		}
 		sessionRenderer.Initialize(outputs.ToArray());
@@ -110,11 +118,22 @@ public class Session : MonoBehaviour
 
 	}
 
+	// Detiene inmediatamente el audio al salir desde el menu de pausa.
+	public void DetenerReproduccion()
+	{
+		playing = false;
+		if (guitarSource != null) guitarSource.Stop();
+		if (rhythmSource != null) rhythmSource.Stop();
+		if (songSource != null) songSource.Stop();
+	}
+
 	public void EndSession()
 	{
 		song = null;
 		smoothing = null;
 		playing = false;
+        audioInicioCorrecto = false;
+        victoriaNotificada = false;
 		foreach (Transform child in transform)
 		{
 			if (child.name.ToLower().Contains("pool"))
@@ -124,9 +143,9 @@ public class Session : MonoBehaviour
 		}
 		frameIndex = 0;
 		//noteInstancePool = null;
-		Destroy(guitarSource.clip);
-		Destroy(rhythmSource.clip);
-		Destroy(songSource.clip);
+		if (guitarSource != null && guitarSource.clip != null) Destroy(guitarSource.clip);
+		if (rhythmSource != null && rhythmSource.clip != null) Destroy(rhythmSource.clip);
+		if (songSource != null && songSource.clip != null) Destroy(songSource.clip);
 		Destroy(guitarSource);
 		Destroy(rhythmSource);
 		Destroy(songSource);
@@ -150,37 +169,53 @@ public class Session : MonoBehaviour
 		{
 			players[i].cam.gameObject.SetActive(true);
 		}
+        audioInicioCorrecto = false;
+        victoriaNotificada = false;
 		playing = true;
 	}
 
 	
 	void Update()
 	{
-		if (songSource != null && songSource.isPlaying)
+        if (!playing || victoriaNotificada || Time.timeScale <= 0f) return;
+        if (songSource != null && songSource.isPlaying)
 		{
 			//first get input for this frame
 			for (int i = 0; i < players.Length; ++i)
 			{
-				players[i].GetInput();
+                if (ScoreManager.Instance == null || !ScoreManager.Instance.EstaEliminado(i))
+                    players[i].GetInput();
 			}
 			frameIndex++;
-			time = (songSource.time * 1000f);
-			float millisecondsPassed = time - previousTime;
-			rhythmSource.time = songSource.time;
-			guitarSource.time = songSource.time;
+            // El reloj del audio (muestras PCM) evita desfases de fotogramas.
+            // Algunas plataformas solo ofrecen time durante la preparación.
+            double tiempoAudio = songSource.clip != null && songSource.clip.frequency > 0 && songSource.timeSamples > 0
+                ? (double)songSource.timeSamples / songSource.clip.frequency : songSource.time;
+            time = (float)(tiempoAudio * 1000.0);
+            float millisecondsPassed = time - previousTime;
+			if (rhythmSource.clip != null && rhythmSource.clip.loadState == AudioDataLoadState.Loaded) rhythmSource.time = songSource.time;
+			if (guitarSource.clip != null && guitarSource.clip.loadState == AudioDataLoadState.Loaded) guitarSource.time = songSource.time;
 
-			Sync(millisecondsPassed);
-			smoothBpm = smoothing.SmoothBPM(bpm);
-			smoothTick = smoothing.SmoothTick(tick, song.data.info.resolution);
+            SyncDirectoAlAudio(tiempoAudio);
+            smoothBpm = smoothing.SmoothBPM(bpm);
+            // Usar el mismo reloj para visualizar y evaluar pulsaciones.
+            // El suavizado previo agregaba una pequeña latencia innecesaria.
+            smoothTick = tick + visualOffset * 0.001d * bpm / 60d * song.data.info.resolution;
+            audioInicioCorrecto = true;
 			bool playGuitarMusic = false;
 			for (int i = 0; i < players.Length; ++i)
 			{
+                // Un jugador eliminado deja de generar nuevas notas y no interfiere
+                // con el otro. La camara y pista permanecen visibles.
+                if (ScoreManager.Instance != null && ScoreManager.Instance.EstaEliminado(i))
+                    continue;
 				players[i].SpawnObjects(tick, beatsPerSecond);
 				players[i].UpdateObjects(smoothTick, noteRenderer, frameIndex);
 				players[i].CreateBar(tick);
 				players[i].UpdateActiveBars(smoothTick);
-				players[i].RegisterAndRemove(smoothTick);
-				playGuitarMusic |= players[i].lastNoteHit;
+                if (ScoreManager.Instance == null || !ScoreManager.Instance.EstaEliminado(i))
+                    players[i].RegisterAndRemove(smoothTick);
+                playGuitarMusic |= players[i].lastNoteHit;
 			}
 			guitarSource.volume = playGuitarMusic ? 1 : 0;
 
@@ -188,42 +223,53 @@ public class Session : MonoBehaviour
 		}
 		else
 		{
-			if (playing)
-			{
-				guitarSource.Play();
-				rhythmSource.Play();
-				songSource.Play();
-			}
+            // Unity devuelve isPlaying=false al acabar la canción. Antes el
+            // Update la iniciaba otra vez sin mostrar los resultados.
+            if (audioInicioCorrecto && songSource != null && songSource.clip != null
+                && previousTime >= (songSource.clip.length - 0.65f) * 1000f)
+            {
+                victoriaNotificada = true;
+                PausaJuego pausa = FindFirstObjectByType<PausaJuego>();
+                if (pausa != null) pausa.MostrarVictoria(players != null ? players.Length : 1);
+                else Debug.Log("Charango Hero: canción completada.");
+                return;
+            }
+            if (!audioInicioCorrecto && songSource != null && songSource.clip != null)
+            {
+                if (guitarSource != null && guitarSource.clip != null) guitarSource.Play();
+                if (rhythmSource != null && rhythmSource.clip != null) rhythmSource.Play();
+                songSource.Play();
+            }
 		}
 	}
 
 	private double beatsPerSecond, secondsPassed, beatsPassed, ticksPassed;
 
-	private void Sync(float millisecondsPassed)
-	{
-		beatsPerSecond = bpm / 60d;
-		secondsPassed = millisecondsPassed / 1000d;
-		beatsPassed = beatsPerSecond * secondsPassed;
-		ticksPassed = beatsPassed * song.data.info.resolution;
-		if (!double.IsNaN(ticksPassed) && bpm > 0) tick += ticksPassed;
-		if (syncIndex < song.data.syncTrack.Count) //check if on final sync
-		{
-			Song.SyncTrack nextSync = song.data.syncTrack[syncIndex];
-			if (nextSync.timestamp <= tick)
-			{
-				switch (nextSync.command)
-				{
-					case "B":
-						bpm = nextSync.value * 0.001d;
-						break;
-					case "TS":
-						//???????
-						break;
-				}
-				syncIndex++;
-			}
-		}
-	}
+    private void SyncDirectoAlAudio(double segundosReales)
+    {
+        // Convertir un tiempo ABSOLUTO de la canción a ticks de notas.
+        // Soporta mapas de tempo, no depende de Time.deltaTime ni acumula errores.
+        double segundos = System.Math.Max(0d, segundosReales);
+        double t = 0d;
+        double ticksAnteriores = 0d;
+        double tempo = 120d;
+        double res = song.data.info.resolution;
+        for (int i = 0; i < song.data.syncTrack.Count; ++i)
+        {
+            Song.SyncTrack evento = song.data.syncTrack[i];
+            if (evento.command != "B") continue;
+            double nuevoTick = evento.timestamp;
+            if (nuevoTick < ticksAnteriores) continue;
+            double segundosNuevoTempo = t + ((nuevoTick - ticksAnteriores) / res) * (60d / tempo);
+            if (segundos < segundosNuevoTempo) break;
+            t = segundosNuevoTempo;
+            ticksAnteriores = nuevoTick;
+            tempo = System.Math.Max(1d, evento.value * .001d);
+        }
+        bpm = tempo;
+        beatsPerSecond = bpm / 60d;
+        tick = ticksAnteriores + (segundos - t) * beatsPerSecond * res;
+    }
 
 	public float TickDistanceToMeters(float tickDistance)
 	{
