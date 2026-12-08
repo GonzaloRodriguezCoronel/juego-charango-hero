@@ -1,4 +1,4 @@
-﻿using System.Collections;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using System.IO;
@@ -69,7 +69,7 @@ public class SongLoader : MonoBehaviour
 		FileInfo guitarFileInfo = new FileInfo(song.fileInfo.Directory.FullName + "/guitar.ogg");
 		if (guitarFileInfo.Exists)
 		{
-			using (UnityWebRequest uwr = UnityWebRequestMultimedia.GetAudioClip(guitarFileInfo.FullName, AudioType.OGGVORBIS))
+			using (UnityWebRequest uwr = UnityWebRequestMultimedia.GetAudioClip(new System.Uri(guitarFileInfo.FullName).AbsoluteUri, AudioType.OGGVORBIS))
 			{
 				yield return uwr.SendWebRequest();
 				if (uwr.isNetworkError || uwr.isHttpError)
@@ -86,7 +86,7 @@ public class SongLoader : MonoBehaviour
 		FileInfo songFileInfo = new FileInfo(song.fileInfo.Directory.FullName + "/song.ogg");
 		if (songFileInfo.Exists)
 		{
-			using (UnityWebRequest uwr = UnityWebRequestMultimedia.GetAudioClip(songFileInfo.FullName, AudioType.OGGVORBIS))
+			using (UnityWebRequest uwr = UnityWebRequestMultimedia.GetAudioClip(new System.Uri(songFileInfo.FullName).AbsoluteUri, AudioType.OGGVORBIS))
 			{
 				yield return uwr.SendWebRequest();
 				if (uwr.isNetworkError || uwr.isHttpError)
@@ -103,7 +103,7 @@ public class SongLoader : MonoBehaviour
 		FileInfo rhythmFileInfo = new FileInfo(song.fileInfo.Directory.FullName + "/rhythm.ogg");
 		if (rhythmFileInfo.Exists)
 		{
-			using (UnityWebRequest uwr = UnityWebRequestMultimedia.GetAudioClip(rhythmFileInfo.FullName, AudioType.OGGVORBIS))
+			using (UnityWebRequest uwr = UnityWebRequestMultimedia.GetAudioClip(new System.Uri(rhythmFileInfo.FullName).AbsoluteUri, AudioType.OGGVORBIS))
 			{
 				yield return uwr.SendWebRequest();
 				if (uwr.isNetworkError || uwr.isHttpError)
